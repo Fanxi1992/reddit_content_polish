@@ -1,5 +1,6 @@
 type StreamOptions = {
   prompt: string
+  model: string
   signal: AbortSignal
   onToken: (delta: string) => void
   onDone: () => void
@@ -39,6 +40,7 @@ function parseEventBlock(block: string): SseEvent | null {
 
 export async function streamChatCompletion({
   prompt,
+  model,
   signal,
   onToken,
   onDone,
@@ -49,7 +51,7 @@ export async function streamChatCompletion({
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({ prompt, model }),
     signal,
   })
 

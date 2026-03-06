@@ -94,6 +94,7 @@ describe('App', () => {
 
     expect(fetchMock).toHaveBeenCalledWith('/api/workspaces/001', undefined)
     expect(screen.getByText('员工 001')).toBeInTheDocument()
+    expect(screen.getByLabelText('选择模型')).toHaveValue('anthropic/claude-opus-4.6')
     expect(localStorage.getItem('workspace-employee-id')).toBe('001')
   })
 
@@ -245,7 +246,7 @@ describe('App', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/workspaces/002', undefined)
   })
 
-  it('sends only the current prompt, renders streamed markdown, copies raw markdown, and clears history', async () => {
+  it('lets the user switch model, sends it with the current prompt, renders streamed markdown, copies raw markdown, and clears history', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       if (input === '/api/workspaces/001' && !init) {
         return Promise.resolve(createJsonResponse(buildWorkspaceResponse('001')))
@@ -267,6 +268,9 @@ describe('App', () => {
     render(<App />)
     await enterWorkspace('001')
 
+    fireEvent.change(screen.getByLabelText('选择模型'), {
+      target: { value: 'google/gemini-3.1-pro-preview' },
+    })
     fireEvent.change(screen.getByLabelText('输入问题'), {
       target: { value: '只发这一句' },
     })
@@ -277,7 +281,10 @@ describe('App', () => {
         '/api/chat/stream',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ prompt: '只发这一句' }),
+          body: JSON.stringify({
+            prompt: '只发这一句',
+            model: 'google/gemini-3.1-pro-preview',
+          }),
         }),
       )
     })

@@ -40,11 +40,13 @@ class FakeStream:
 class FakeClient:
     def __init__(self, chunks):
         self.stream = FakeStream(chunks)
+        self.last_kwargs = None
         self.chat = SimpleNamespace(
             completions=SimpleNamespace(create=self._create),
         )
 
-    async def _create(self, **_kwargs):
+    async def _create(self, **kwargs):
+        self.last_kwargs = kwargs
         return self.stream
 
 
@@ -83,7 +85,10 @@ def test_stream_emits_tokens_then_done():
     app.state.openrouter_client = fake_client
 
     with TestClient(app) as client:
-        response = client.post("/api/chat/stream", json={"prompt": "Hi"})
+        response = client.post(
+            "/api/chat/stream",
+            json={"prompt": "Hi", "model": "google/gemini-3.1-pro-preview"},
+        )
 
     app.state.openrouter_client = None
 
@@ -94,10 +99,22 @@ def test_stream_emits_tokens_then_done():
         ("token", {"delta": " world"}),
         (
             "done",
-            {"model": "anthropic/claude-opus-4.6", "finish_reason": "stop"},
+            {"model": "google/gemini-3.1-pro-preview", "finish_reason": "stop"},
         ),
     ]
+    assert fake_client.last_kwargs["model"] == "google/gemini-3.1-pro-preview"
     assert fake_client.stream.closed is True
+
+
+def test_stream_rejects_unsupported_model():
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/chat/stream",
+            json={"prompt": "Hi", "model": "openai/not-allowed"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["msg"] == "Value error, Model is not supported."
 
 
 def test_stream_maps_top_level_error():

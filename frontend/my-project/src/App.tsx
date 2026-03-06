@@ -26,6 +26,21 @@ import type {
 } from './types/workspace'
 
 const EMPLOYEE_STORAGE_KEY = 'workspace-employee-id'
+const DEFAULT_CHAT_MODEL = 'anthropic/claude-opus-4.6'
+const CHAT_MODELS = [
+  {
+    value: 'anthropic/claude-opus-4.6',
+    label: 'Claude Opus 4.6',
+  },
+  {
+    value: 'google/gemini-3.1-pro-preview',
+    label: 'Gemini 3.1 Pro Preview',
+  },
+  {
+    value: 'minimax/minimax-m2.5',
+    label: 'MiniMax M2.5',
+  },
+] as const
 
 type CopyState = Record<string, CopyStatus>
 type TemplatePanel = 'official' | 'personal'
@@ -107,6 +122,7 @@ export default function App() {
     useState<TemplateEditorState | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [prompt, setPrompt] = useState('')
+  const [selectedModel, setSelectedModel] = useState<string>(DEFAULT_CHAT_MODEL)
   const [isStreaming, setIsStreaming] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [copyState, setCopyState] = useState<CopyState>({})
@@ -277,6 +293,7 @@ export default function App() {
     try {
       await streamChatCompletion({
         prompt: content,
+        model: selectedModel,
         signal: controller.signal,
         onToken: (delta) => {
           receivedContent = true
@@ -541,9 +558,24 @@ export default function App() {
             <div className="rounded-full border border-slate-200 bg-stone-100 px-4 py-2 text-sm font-medium text-slate-700">
               员工 {currentEmployeeId}
             </div>
-            <div className="rounded-full border border-slate-200 bg-slate-950 px-4 py-2 text-sm font-medium text-white">
-              anthropic/claude-opus-4.6
-            </div>
+            <label className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
+              <span className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">
+                Model
+              </span>
+              <select
+                aria-label="选择模型"
+                value={selectedModel}
+                onChange={(event) => setSelectedModel(event.target.value)}
+                disabled={isStreaming}
+                className="rounded-full bg-transparent pr-6 text-sm font-medium text-slate-800 outline-none disabled:text-slate-400"
+              >
+                {CHAT_MODELS.map((modelOption) => (
+                  <option key={modelOption.value} value={modelOption.value}>
+                    {modelOption.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
               onClick={handleClearHistory}
@@ -595,7 +627,7 @@ export default function App() {
                 <div className="flex flex-col gap-3 border-t border-stone-200 pt-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="max-w-2xl text-sm text-slate-500">
                     {errorMessage ??
-                      '每次只发送当前编辑器内容，不带历史上下文。回复可一键复制原始 Markdown。'}
+                      `每次只发送当前编辑器内容，不带历史上下文。当前模型：${selectedModel}。回复可一键复制原始 Markdown。`}
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <button

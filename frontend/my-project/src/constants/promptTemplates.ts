@@ -33,9 +33,8 @@ export const promptTemplates: PromptTemplate[] = [
   {
     id: 'narrative-reframe',
     title: 'Reddit 叙事重构模板',
-    description: '重做帖子切入点和讨论方向，让内容更像社区原生讨论而不是产品介绍。',
+    description: '用于帖子被删后的复盘与重写，先判断删帖原因，再决定轻改还是重构叙事。',
     category: '重新改变叙事',
     content: narrativeReframeTemplate,
   },
 ]
-

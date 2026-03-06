@@ -20,7 +20,12 @@ from .workspace_store import (
 
 load_dotenv()
 
-MODEL_NAME = "anthropic/claude-opus-4.6"
+DEFAULT_MODEL_NAME = "anthropic/claude-opus-4.6"
+AVAILABLE_MODELS = (
+    DEFAULT_MODEL_NAME,
+    "google/gemini-3.1-pro-preview",
+    "minimax/minimax-m2.5",
+)
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,15 @@ class Settings:
 
 class ChatRequest(BaseModel):
     prompt: str
+    model: str = DEFAULT_MODEL_NAME
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        model = value.strip()
+        if model not in AVAILABLE_MODELS:
+            raise ValueError("Model is not supported.")
+        return model
 
 
 class CategoryRequest(BaseModel):
@@ -371,13 +385,14 @@ async def stream_chat(
         raise HTTPException(status_code=400, detail="Prompt must not be empty.")
 
     client = await get_openrouter_client(request, settings)
+    model_name = body.model
 
     async def event_generator():
         stream = None
         finish_reason: str | None = None
         try:
             stream = await client.chat.completions.create(
-                model=MODEL_NAME,
+                model=model_name,
                 messages=[{"role": "user", "content": prompt}],
                 stream=True,
                 extra_body={
@@ -409,7 +424,7 @@ async def stream_chat(
             if not await request.is_disconnected():
                 yield format_sse(
                     "done",
-                    {"model": MODEL_NAME, "finish_reason": finish_reason},
+                    {"model": model_name, "finish_reason": finish_reason},
                 )
         except Exception as error:
             yield format_sse("error", {"message": map_api_error(error)})
