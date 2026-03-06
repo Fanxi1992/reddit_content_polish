@@ -34,30 +34,43 @@ describe('App', () => {
     vi.restoreAllMocks()
   })
 
-  it('applies a template into the input without auto sending', () => {
+  it('renders the editor above the result panel and shows two template categories', () => {
     render(<App />)
 
-    fireEvent.click(screen.getByRole('button', { name: /Reddit Post 选题策划/i }))
+    const editorHeading = screen.getByRole('heading', { name: '主编辑区' })
+    const outputHeading = screen.getByRole('heading', { name: '生成结果' })
 
-    expect(screen.getByLabelText('输入问题')).toHaveValue(
-      promptTemplates[0].content,
-    )
+    expect(
+      editorHeading.compareDocumentPosition(outputHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    expect(screen.getAllByText('去AI味道').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('重新改变叙事').length).toBeGreaterThan(0)
+    expect(screen.getByText('资深 Redditor 去润色模板')).toBeInTheDocument()
+    expect(screen.getByText('Reddit 叙事重构模板')).toBeInTheDocument()
+  })
+
+  it('applies the de-ai template into the editor without auto sending', () => {
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: /资深 Redditor 去润色模板/i }))
+
+    expect(screen.getByLabelText('输入问题')).toHaveValue(promptTemplates[0].content)
     expect(screen.queryByText('当前输入')).not.toBeInTheDocument()
   })
 
-  it('confirms before replacing existing prompt with a template', () => {
+  it('confirms before replacing existing prompt with the narrative template', () => {
     render(<App />)
 
     fireEvent.change(screen.getByLabelText('输入问题'), {
       target: { value: '已有内容' },
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /Subreddit 适配改写/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Reddit 叙事重构模板/i }))
 
     expect(window.confirm).toHaveBeenCalled()
-    expect(screen.getByLabelText('输入问题')).toHaveValue(
-      promptTemplates[1].content,
-    )
+    expect(screen.getByLabelText('输入问题')).toHaveValue(promptTemplates[1].content)
   })
 
   it('sends only the current prompt and renders streamed markdown', async () => {
@@ -135,6 +148,6 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空历史' }))
 
     expect(screen.queryByText('结果')).not.toBeInTheDocument()
-    expect(screen.getByText(/从右侧选择一个内部模板/)).toBeInTheDocument()
+    expect(screen.getByText(/编辑器现在固定在上方/)).toBeInTheDocument()
   })
 })
