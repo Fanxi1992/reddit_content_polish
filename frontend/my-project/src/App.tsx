@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import MessageCard from './components/MessageCard'
+import TemplateEditorModal from './components/TemplateEditorModal'
+import WorkspaceEntry from './components/WorkspaceEntry'
+import WorkspaceSidebar from './components/WorkspaceSidebar'
 import {
   promptTemplates,
   templateCategoryMeta,
@@ -7,7 +10,46 @@ import {
 } from './constants/promptTemplates'
 import { streamChatCompletion } from './lib/chatStream'
 import { copyMarkdown } from './lib/copyMarkdown'
+import {
+  createPersonalPrompt,
+  createPromptCategory,
+  deletePersonalPrompt,
+  deletePromptCategory,
+  getWorkspaceBootstrap,
+  renamePromptCategory,
+  updatePersonalPrompt,
+} from './lib/workspaceApi'
 import type { ChatMessage, CopyStatus } from './types/chat'
+import type {
+  PersonalPrompt,
+  PromptCategory,
+} from './types/workspace'
+
+const EMPLOYEE_STORAGE_KEY = 'workspace-employee-id'
+
+type CopyState = Record<string, CopyStatus>
+type TemplatePanel = 'official' | 'personal'
+type WorkspaceMode = 'entry' | 'workspace'
+
+type TemplateEditorState = {
+  isOpen: boolean
+  mode: 'create' | 'edit'
+  promptId: string | null
+  title: string
+  description: string
+  categoryId: string
+  content: string
+  error: string | null
+  isSaving: boolean
+}
+
+const templateSections = (
+  Object.keys(templateCategoryMeta) as PromptTemplateCategory[]
+).map((category) => ({
+  category,
+  meta: templateCategoryMeta[category],
+  templates: promptTemplates.filter((template) => template.category === category),
+}))
 
 function createMessage(
   role: ChatMessage['role'],
@@ -22,17 +64,47 @@ function createMessage(
   }
 }
 
-type CopyState = Record<string, CopyStatus>
+function sortCategories(categories: PromptCategory[]) {
+  return [...categories].sort((left, right) => left.name.localeCompare(right.name))
+}
 
-const templateSections = (
-  Object.keys(templateCategoryMeta) as PromptTemplateCategory[]
-).map((category) => ({
-  category,
-  meta: templateCategoryMeta[category],
-  templates: promptTemplates.filter((template) => template.category === category),
-}))
+function sortPrompts(prompts: PersonalPrompt[]) {
+  return [...prompts].sort((left, right) =>
+    right.updatedAt.localeCompare(left.updatedAt),
+  )
+}
+
+function createEditorState(
+  mode: 'create' | 'edit',
+  categories: PromptCategory[],
+  content: string,
+  promptItem?: PersonalPrompt,
+): TemplateEditorState {
+  return {
+    isOpen: true,
+    mode,
+    promptId: promptItem?.id ?? null,
+    title: promptItem?.title ?? '',
+    description: promptItem?.description ?? '',
+    categoryId: promptItem?.categoryId ?? categories[0]?.id ?? '',
+    content: promptItem?.content ?? content,
+    error: null,
+    isSaving: false,
+  }
+}
 
 export default function App() {
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('entry')
+  const [currentEmployeeId, setCurrentEmployeeId] = useState<string | null>(null)
+  const [employeeIdInput, setEmployeeIdInput] = useState('')
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
+  const [isWorkspaceLoading, setIsWorkspaceLoading] = useState(false)
+  const [templatePanel, setTemplatePanel] = useState<TemplatePanel>('official')
+  const [personalCategories, setPersonalCategories] = useState<PromptCategory[]>([])
+  const [personalPrompts, setPersonalPrompts] = useState<PersonalPrompt[]>([])
+  const [panelError, setPanelError] = useState<string | null>(null)
+  const [templateEditorState, setTemplateEditorState] =
+    useState<TemplateEditorState | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [prompt, setPrompt] = useState('')
   const [isStreaming, setIsStreaming] = useState(false)
@@ -41,6 +113,33 @@ export default function App() {
   const abortControllerRef = useRef<AbortController | null>(null)
   const copyTimeoutRef = useRef<number | null>(null)
   const resultBottomRef = useRef<HTMLDivElement | null>(null)
+  const hydratedRef = useRef(false)
+
+  const groupedPersonalTemplates = useMemo(
+    () =>
+      sortCategories(personalCategories).map((category) => ({
+        category,
+        prompts: sortPrompts(
+          personalPrompts.filter((promptItem) => promptItem.categoryId === category.id),
+        ),
+      })),
+    [personalCategories, personalPrompts],
+  )
+
+  useEffect(() => {
+    if (hydratedRef.current) {
+      return
+    }
+    hydratedRef.current = true
+
+    const savedEmployeeId = localStorage.getItem(EMPLOYEE_STORAGE_KEY)
+    if (!savedEmployeeId) {
+      return
+    }
+
+    setEmployeeIdInput(savedEmployeeId)
+    void bootstrapWorkspace(savedEmployeeId, true)
+  }, [])
 
   useEffect(() => {
     if (!messages.length) {
@@ -60,6 +159,69 @@ export default function App() {
       }
     }
   }, [])
+
+  function resetConversationState() {
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    setMessages([])
+    setPrompt('')
+    setErrorMessage(null)
+    setCopyState({})
+    setIsStreaming(false)
+  }
+
+  function resetWorkspaceState() {
+    resetConversationState()
+    setPersonalCategories([])
+    setPersonalPrompts([])
+    setTemplatePanel('official')
+    setPanelError(null)
+    setTemplateEditorState(null)
+    setCurrentEmployeeId(null)
+  }
+
+  async function bootstrapWorkspace(employeeId: string, silent = false) {
+    if (!/^\d{3}$/.test(employeeId)) {
+      setWorkspaceError('员工编号必须是 3 位数字。')
+      setWorkspaceMode('entry')
+      return
+    }
+
+    setIsWorkspaceLoading(true)
+    setWorkspaceError(null)
+
+    try {
+      const workspace = await getWorkspaceBootstrap(employeeId)
+      setCurrentEmployeeId(workspace.employeeId)
+      setPersonalCategories(sortCategories(workspace.categories))
+      setPersonalPrompts(sortPrompts(workspace.prompts))
+      setPanelError(null)
+      localStorage.setItem(EMPLOYEE_STORAGE_KEY, employeeId)
+      setWorkspaceMode('workspace')
+      setEmployeeIdInput(employeeId)
+    } catch (error) {
+      localStorage.removeItem(EMPLOYEE_STORAGE_KEY)
+      resetWorkspaceState()
+      setWorkspaceMode('entry')
+      setWorkspaceError(
+        error instanceof Error
+          ? error.message
+          : silent
+            ? '员工编号不可用，请重新输入。'
+            : '无法进入工作台。',
+      )
+    } finally {
+      setIsWorkspaceLoading(false)
+    }
+  }
+
+  function leaveWorkspace() {
+    localStorage.removeItem(EMPLOYEE_STORAGE_KEY)
+    resetWorkspaceState()
+    setWorkspaceMode('entry')
+    setEmployeeIdInput('')
+    setWorkspaceError(null)
+  }
 
   function scheduleCopyReset(messageId: string) {
     if (copyTimeoutRef.current) {
@@ -121,10 +283,7 @@ export default function App() {
           setMessages((current) =>
             current.map((message) =>
               message.id === assistantId
-                ? {
-                    ...message,
-                    content: message.content + delta,
-                  }
+                ? { ...message, content: message.content + delta }
                 : message,
             ),
           )
@@ -132,12 +291,7 @@ export default function App() {
         onDone: () => {
           setMessages((current) =>
             current.map((message) =>
-              message.id === assistantId
-                ? {
-                    ...message,
-                    status: 'done',
-                  }
-                : message,
+              message.id === assistantId ? { ...message, status: 'done' } : message,
             ),
           )
         },
@@ -156,16 +310,9 @@ export default function App() {
             })
 
             if (!receivedContent) {
-              return next.map((entry) => {
-                if (entry.id !== assistantId) {
-                  return entry
-                }
-
-                return {
-                  ...entry,
-                  content: message,
-                }
-              })
+              return next.map((entry) =>
+                entry.id === assistantId ? { ...entry, content: message } : entry,
+              )
             }
 
             return [...next, createMessage('assistant', message, 'error')]
@@ -204,6 +351,176 @@ export default function App() {
     setErrorMessage(null)
   }
 
+  async function handleCreateCategory() {
+    if (!currentEmployeeId) {
+      return
+    }
+    const nextCategoryName = window.prompt('输入新分类名称')
+    if (!nextCategoryName?.trim()) {
+      return
+    }
+    try {
+      const category = await createPromptCategory(currentEmployeeId, {
+        name: nextCategoryName,
+      })
+      setPersonalCategories((current) => sortCategories([...current, category]))
+      setTemplatePanel('personal')
+      setPanelError(null)
+    } catch (error) {
+      setPanelError(error instanceof Error ? error.message : '创建分类失败。')
+    }
+  }
+
+  async function handleRenameCategory(category: PromptCategory) {
+    if (!currentEmployeeId) {
+      return
+    }
+    const nextCategoryName = window.prompt('修改分类名称', category.name)
+    if (!nextCategoryName?.trim() || nextCategoryName.trim() === category.name) {
+      return
+    }
+    try {
+      const updatedCategory = await renamePromptCategory(currentEmployeeId, category.id, {
+        name: nextCategoryName,
+      })
+      setPersonalCategories((current) =>
+        sortCategories(
+          current.map((item) => (item.id === updatedCategory.id ? updatedCategory : item)),
+        ),
+      )
+      setPanelError(null)
+    } catch (error) {
+      setPanelError(error instanceof Error ? error.message : '重命名分类失败。')
+    }
+  }
+
+  async function handleDeleteCategory(category: PromptCategory) {
+    if (!currentEmployeeId) {
+      return
+    }
+    if (!window.confirm(`确认删除分类 ${category.name} 吗？`)) {
+      return
+    }
+    try {
+      await deletePromptCategory(currentEmployeeId, category.id)
+      setPersonalCategories((current) => current.filter((item) => item.id !== category.id))
+      setPersonalPrompts((current) => current.filter((item) => item.categoryId !== category.id))
+      setPanelError(null)
+    } catch (error) {
+      setPanelError(error instanceof Error ? error.message : '删除分类失败。')
+    }
+  }
+
+  function openPromptCreateDialog(fromEditor = false) {
+    if (!personalCategories.length) {
+      setTemplatePanel('personal')
+      setPanelError('请先在“我的模板”中创建一个分类。')
+      return
+    }
+    setTemplateEditorState(
+      createEditorState('create', personalCategories, fromEditor ? prompt : ''),
+    )
+    setPanelError(null)
+    setTemplatePanel('personal')
+  }
+
+  function openPromptEditDialog(promptItem: PersonalPrompt) {
+    setTemplateEditorState(
+      createEditorState('edit', personalCategories, promptItem.content, promptItem),
+    )
+    setTemplatePanel('personal')
+  }
+
+  async function submitTemplateEditor() {
+    if (!templateEditorState || !currentEmployeeId) {
+      return
+    }
+    if (
+      !templateEditorState.title.trim() ||
+      !templateEditorState.content.trim() ||
+      !templateEditorState.categoryId
+    ) {
+      setTemplateEditorState((current) =>
+        current ? { ...current, error: '标题、分类和内容不能为空。' } : current,
+      )
+      return
+    }
+
+    setTemplateEditorState((current) =>
+      current ? { ...current, isSaving: true, error: null } : current,
+    )
+
+    try {
+      if (templateEditorState.mode === 'create') {
+        const createdPrompt = await createPersonalPrompt(currentEmployeeId, {
+          categoryId: templateEditorState.categoryId,
+          title: templateEditorState.title,
+          description: templateEditorState.description,
+          content: templateEditorState.content,
+        })
+        setPersonalPrompts((current) => sortPrompts([createdPrompt, ...current]))
+      } else {
+        const updatedPrompt = await updatePersonalPrompt(
+          currentEmployeeId,
+          templateEditorState.promptId ?? '',
+          {
+            categoryId: templateEditorState.categoryId,
+            title: templateEditorState.title,
+            description: templateEditorState.description,
+            content: templateEditorState.content,
+          },
+        )
+        setPersonalPrompts((current) =>
+          sortPrompts(
+            current.map((item) => (item.id === updatedPrompt.id ? updatedPrompt : item)),
+          ),
+        )
+      }
+      setPanelError(null)
+      setTemplateEditorState(null)
+    } catch (error) {
+      setTemplateEditorState((current) =>
+        current
+          ? {
+              ...current,
+              isSaving: false,
+              error: error instanceof Error ? error.message : '保存个人提示词失败。',
+            }
+          : current,
+      )
+    }
+  }
+
+  async function handleDeletePrompt(promptItem: PersonalPrompt) {
+    if (!currentEmployeeId) {
+      return
+    }
+    if (!window.confirm(`确认删除提示词 ${promptItem.title} 吗？`)) {
+      return
+    }
+    try {
+      await deletePersonalPrompt(currentEmployeeId, promptItem.id)
+      setPersonalPrompts((current) => current.filter((item) => item.id !== promptItem.id))
+      setPanelError(null)
+    } catch (error) {
+      setPanelError(error instanceof Error ? error.message : '删除提示词失败。')
+    }
+  }
+
+  if (workspaceMode === 'entry') {
+    return (
+      <WorkspaceEntry
+        employeeIdInput={employeeIdInput}
+        isLoading={isWorkspaceLoading}
+        error={workspaceError}
+        onEmployeeIdChange={setEmployeeIdInput}
+        onSubmit={() => {
+          void bootstrapWorkspace(employeeIdInput)
+        }}
+      />
+    )
+  }
+
   return (
     <div className="min-h-screen bg-[linear-gradient(180deg,#f7f5ef_0%,#f1ede3_100%)] text-slate-900">
       <div className="mx-auto max-w-[1560px] px-4 py-4 sm:px-6 lg:px-8">
@@ -216,11 +533,14 @@ export default function App() {
               内部文案优化工作台
             </h1>
             <p className="mt-1 text-sm leading-6 text-slate-600">
-              先编辑提示词，再提交优化。结果支持复制 Markdown，方便继续贴到飞书文档二次编辑。
+              先编辑提示词，再提交优化。当前员工空间会独立保存个人分类和个人提示词。
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            <div className="rounded-full border border-slate-200 bg-stone-100 px-4 py-2 text-sm font-medium text-slate-700">
+              员工 {currentEmployeeId}
+            </div>
             <div className="rounded-full border border-slate-200 bg-slate-950 px-4 py-2 text-sm font-medium text-white">
               anthropic/claude-opus-4.6
             </div>
@@ -230,6 +550,13 @@ export default function App() {
               className="rounded-full border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-50"
             >
               清空历史
+            </button>
+            <button
+              type="button"
+              onClick={leaveWorkspace}
+              className="rounded-full border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-50"
+            >
+              切换编号
             </button>
           </div>
         </header>
@@ -244,9 +571,6 @@ export default function App() {
                 <h2 className="mt-2 font-['Space_Grotesk'] text-xl font-semibold tracking-tight text-slate-950">
                   主编辑区
                 </h2>
-                <p className="mt-2 text-sm leading-6 text-slate-600">
-                  模板插入后不要直接发，先替换占位符，再根据产品和 subreddit 氛围做人工微调。
-                </p>
               </div>
 
               <form
@@ -273,7 +597,15 @@ export default function App() {
                     {errorMessage ??
                       '每次只发送当前编辑器内容，不带历史上下文。回复可一键复制原始 Markdown。'}
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openPromptCreateDialog(true)}
+                      disabled={!prompt.trim() || personalCategories.length === 0}
+                      className="rounded-full border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300"
+                    >
+                      保存为个人提示词
+                    </button>
                     {isStreaming ? (
                       <button
                         type="button"
@@ -305,17 +637,12 @@ export default function App() {
                     生成结果
                   </h2>
                 </div>
-                <div className="text-sm text-slate-500">
-                  {messages.filter((message) => message.role === 'assistant').length} 条结果
-                </div>
               </div>
 
-              <div
-                className="space-y-5 px-4 py-4 sm:px-6"
-              >
+              <div className="space-y-5 px-4 py-4 sm:px-6">
                 {messages.length === 0 ? (
                   <div className="rounded-[22px] border border-dashed border-stone-300 bg-stone-50 px-5 py-6 text-sm leading-7 text-slate-600">
-                    编辑器现在固定在上方。先从右侧选模板并完成替换，再点击提交优化。生成结果会显示在这里。
+                    编辑器现在固定在上方。先从右侧选择官方模板或个人模板，再点击提交优化。生成结果会显示在这里。
                   </div>
                 ) : (
                   messages.map((message) => (
@@ -332,61 +659,54 @@ export default function App() {
             </section>
           </section>
 
-          <aside className="rounded-[28px] border border-stone-200 bg-[#fcfbf7] shadow-[0_10px_30px_rgba(15,23,42,0.03)] lg:sticky lg:top-4">
-            <div className="border-b border-stone-200 px-5 py-4">
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-amber-700">
-                Prompt Library
-              </p>
-              <h2 className="mt-2 font-['Space_Grotesk'] text-xl font-semibold tracking-tight text-slate-950">
-                分类模板
-              </h2>
-              <p className="mt-2 text-sm leading-6 text-slate-600">
-                点击只会填入上方主编辑区，不会自动发送。编辑器已有内容时会先弹确认。
-              </p>
-            </div>
-
-            <div className="chat-scroll space-y-6 overflow-y-auto px-4 py-4 lg:max-h-[calc(100vh-11rem)]">
-              {templateSections.map((section) => (
-                <section key={section.category} className="space-y-3">
-                  <div className="px-1">
-                    <p className="text-xs font-semibold uppercase tracking-[0.26em] text-amber-700">
-                      {section.meta.title}
-                    </p>
-                    <p className="mt-2 text-sm leading-6 text-slate-600">
-                      {section.meta.description}
-                    </p>
-                  </div>
-
-                  {section.templates.map((template) => (
-                    <button
-                      key={template.id}
-                      type="button"
-                      onClick={() => handleTemplateApply(template.content)}
-                      className="w-full rounded-[20px] border border-stone-200 bg-white p-4 text-left transition hover:border-amber-300 hover:bg-amber-50/30"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-[0.24em] text-amber-700">
-                          {template.category}
-                        </span>
-                        <span className="text-xs text-slate-400">插入模板</span>
-                      </div>
-                      <h3 className="mt-2 text-sm font-semibold text-slate-950">
-                        {template.title}
-                      </h3>
-                      <p className="mt-2 text-sm leading-6 text-slate-600">
-                        {template.description}
-                      </p>
-                      <p className="mt-3 line-clamp-8 whitespace-pre-wrap text-xs leading-6 text-slate-500">
-                        {template.content}
-                      </p>
-                    </button>
-                  ))}
-                </section>
-              ))}
-            </div>
-          </aside>
+          <WorkspaceSidebar
+            currentEmployeeId={currentEmployeeId ?? ''}
+            templatePanel={templatePanel}
+            panelError={panelError}
+            templateSections={templateSections}
+            groupedPersonalTemplates={groupedPersonalTemplates}
+            personalCategories={personalCategories}
+            onPanelChange={setTemplatePanel}
+            onApplyTemplate={handleTemplateApply}
+            onCreateCategory={() => {
+              void handleCreateCategory()
+            }}
+            onCreatePrompt={() => openPromptCreateDialog(false)}
+            onRenameCategory={(category) => {
+              void handleRenameCategory(category)
+            }}
+            onDeleteCategory={(category) => {
+              void handleDeleteCategory(category)
+            }}
+            onEditPrompt={openPromptEditDialog}
+            onDeletePrompt={(promptItem) => {
+              void handleDeletePrompt(promptItem)
+            }}
+          />
         </main>
       </div>
+
+      {templateEditorState?.isOpen ? (
+        <TemplateEditorModal
+          isSaving={templateEditorState.isSaving}
+          mode={templateEditorState.mode}
+          title={templateEditorState.title}
+          description={templateEditorState.description}
+          categoryId={templateEditorState.categoryId}
+          content={templateEditorState.content}
+          error={templateEditorState.error}
+          categories={personalCategories}
+          onClose={() => setTemplateEditorState(null)}
+          onSubmit={() => {
+            void submitTemplateEditor()
+          }}
+          onFieldChange={(field, value) =>
+            setTemplateEditorState((current) =>
+              current ? { ...current, [field]: value } : current,
+            )
+          }
+        />
+      ) : null}
     </div>
   )
 }

@@ -1,6 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import App from './App'
-import { promptTemplates } from './constants/promptTemplates'
+
+function createJsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  })
+}
 
 function createStreamResponse(chunks: string[]) {
   const encoder = new TextEncoder()
@@ -20,71 +28,244 @@ function createStreamResponse(chunks: string[]) {
   )
 }
 
+function buildWorkspaceResponse(
+  employeeId: string,
+  overrides?: {
+    categories?: Array<{
+      id: string
+      name: string
+      createdAt?: string
+      updatedAt?: string
+    }>
+    prompts?: Array<{
+      id: string
+      categoryId: string
+      title: string
+      description: string
+      content: string
+      createdAt?: string
+      updatedAt?: string
+    }>
+  },
+) {
+  return {
+    employeeId,
+    categories: overrides?.categories ?? [],
+    prompts: overrides?.prompts ?? [],
+  }
+}
+
+async function enterWorkspace(employeeId = '001') {
+  fireEvent.change(screen.getByLabelText('员工编号'), {
+    target: { value: employeeId },
+  })
+  fireEvent.click(screen.getByRole('button', { name: '进入工作台' }))
+  await screen.findByRole('heading', { name: '内部文案优化工作台' })
+}
+
 describe('App', () => {
   beforeEach(() => {
+    localStorage.clear()
     Object.assign(navigator, {
       clipboard: {
         writeText: vi.fn().mockResolvedValue(undefined),
       },
     })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(window, 'prompt').mockReturnValue('')
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('renders the editor above the result panel and shows two template categories', () => {
-    render(<App />)
+  it('starts at the employee entry screen and enters a valid workspace', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      createJsonResponse(buildWorkspaceResponse('001')),
+    )
 
-    const editorHeading = screen.getByRole('heading', { name: '主编辑区' })
-    const outputHeading = screen.getByRole('heading', { name: '生成结果' })
+    render(<App />)
 
     expect(
-      editorHeading.compareDocumentPosition(outputHeading) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
+      screen.getByRole('heading', { name: '输入员工编号进入工作台' }),
+    ).toBeInTheDocument()
 
-    expect(screen.getAllByText('去AI味道').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('重新改变叙事').length).toBeGreaterThan(0)
-    expect(screen.getByText('资深 Redditor 去润色模板')).toBeInTheDocument()
-    expect(screen.getByText('Reddit 叙事重构模板')).toBeInTheDocument()
+    await enterWorkspace('001')
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspaces/001', undefined)
+    expect(screen.getByText('员工 001')).toBeInTheDocument()
+    expect(localStorage.getItem('workspace-employee-id')).toBe('001')
   })
 
-  it('applies the de-ai template into the editor without auto sending', () => {
+  it('restores the saved employee workspace on refresh', async () => {
+    localStorage.setItem('workspace-employee-id', '002')
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      createJsonResponse(buildWorkspaceResponse('002')),
+    )
+
     render(<App />)
 
-    fireEvent.click(screen.getByRole('button', { name: /资深 Redditor 去润色模板/i }))
+    await screen.findByText('员工 002')
 
-    expect(screen.getByLabelText('输入问题')).toHaveValue(promptTemplates[0].content)
-    expect(screen.queryByText('当前输入')).not.toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspaces/002', undefined)
   })
 
-  it('confirms before replacing existing prompt with the narrative template', () => {
-    render(<App />)
+  it('creates a personal category and saves the current editor content as a personal prompt', async () => {
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('常用模板')
 
-    fireEvent.change(screen.getByLabelText('输入问题'), {
-      target: { value: '已有内容' },
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (input === '/api/workspaces/001' && !init) {
+        return Promise.resolve(createJsonResponse(buildWorkspaceResponse('001')))
+      }
+
+      if (input === '/api/workspaces/001/categories' && init?.method === 'POST') {
+        return Promise.resolve(
+          createJsonResponse({
+            id: 'cat-1',
+            name: '常用模板',
+            createdAt: '2026-03-06T00:00:00Z',
+            updatedAt: '2026-03-06T00:00:00Z',
+          }),
+        )
+      }
+
+      if (input === '/api/workspaces/001/prompts' && init?.method === 'POST') {
+        return Promise.resolve(
+          createJsonResponse({
+            id: 'prompt-1',
+            categoryId: 'cat-1',
+            title: '我的私有模板',
+            description: '内部常用',
+            content: '这是一条个人提示词',
+            createdAt: '2026-03-06T00:00:00Z',
+            updatedAt: '2026-03-06T00:00:00Z',
+          }),
+        )
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`)
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /Reddit 叙事重构模板/i }))
+    render(<App />)
+    await enterWorkspace('001')
 
-    expect(window.confirm).toHaveBeenCalled()
-    expect(screen.getByLabelText('输入问题')).toHaveValue(promptTemplates[1].content)
+    fireEvent.click(screen.getByRole('button', { name: '我的模板' }))
+    fireEvent.click(screen.getByRole('button', { name: '新建分类' }))
+
+    await screen.findByText('常用模板')
+
+    fireEvent.change(screen.getByLabelText('输入问题'), {
+      target: { value: '这是一条个人提示词' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存为个人提示词' }))
+
+    fireEvent.change(screen.getByRole('textbox', { name: '标题' }), {
+      target: { value: '我的私有模板' },
+    })
+    fireEvent.change(screen.getByRole('textbox', { name: '描述' }), {
+      target: { value: '内部常用' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存提示词' }))
+
+    expect(await screen.findByText('我的私有模板')).toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/workspaces/001/prompts',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            category_id: 'cat-1',
+            title: '我的私有模板',
+            description: '内部常用',
+            content: '这是一条个人提示词',
+          }),
+        }),
+      )
+    })
   })
 
-  it('sends only the current prompt and renders streamed markdown', async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        createStreamResponse([
-          'event: token\ndata: {"delta":"| A | B |\\n| --- | --- |\\n"}\n\n',
-          'event: token\ndata: {"delta":"| 1 | 2 |"}\n\n',
-          'event: done\ndata: {"model":"anthropic/claude-opus-4.6","finish_reason":"stop"}\n\n',
-        ]),
-      )
+  it('switches employee ids and keeps personal templates isolated', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (input === '/api/workspaces/001' && !init) {
+        return Promise.resolve(
+          createJsonResponse(
+            buildWorkspaceResponse('001', {
+              categories: [
+                {
+                  id: 'cat-1',
+                  name: '我的分类',
+                  createdAt: '2026-03-06T00:00:00Z',
+                  updatedAt: '2026-03-06T00:00:00Z',
+                },
+              ],
+              prompts: [
+                {
+                  id: 'prompt-1',
+                  categoryId: 'cat-1',
+                  title: '员工001模板',
+                  description: 'desc',
+                  content: 'content',
+                  createdAt: '2026-03-06T00:00:00Z',
+                  updatedAt: '2026-03-06T00:00:00Z',
+                },
+              ],
+            }),
+          ),
+        )
+      }
+
+      if (input === '/api/workspaces/002' && !init) {
+        return Promise.resolve(createJsonResponse(buildWorkspaceResponse('002')))
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`)
+    })
 
     render(<App />)
+    await enterWorkspace('001')
+
+    fireEvent.click(screen.getByRole('button', { name: '我的模板' }))
+    expect(await screen.findByText('员工001模板')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '切换编号' }))
+    expect(
+      await screen.findByRole('heading', { name: '输入员工编号进入工作台' }),
+    ).toBeInTheDocument()
+
+    await enterWorkspace('002')
+    fireEvent.click(screen.getByRole('button', { name: '我的模板' }))
+
+    expect(screen.getByText('员工 002')).toBeInTheDocument()
+    expect(screen.queryByText('员工001模板')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/你还没有任何个人模板。先创建分类/),
+    ).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspaces/002', undefined)
+  })
+
+  it('sends only the current prompt, renders streamed markdown, copies raw markdown, and clears history', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (input === '/api/workspaces/001' && !init) {
+        return Promise.resolve(createJsonResponse(buildWorkspaceResponse('001')))
+      }
+
+      if (input === '/api/chat/stream') {
+        return Promise.resolve(
+          createStreamResponse([
+            'event: token\ndata: {"delta":"## Title\\n\\n| A | B |\\n| --- | --- |\\n"}\n\n',
+            'event: token\ndata: {"delta":"| 1 | 2 |\\n\\n- item"}\n\n',
+            'event: done\ndata: {"model":"anthropic/claude-opus-4.6","finish_reason":"stop"}\n\n',
+          ]),
+        )
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`)
+    })
+
+    render(<App />)
+    await enterWorkspace('001')
 
     fireEvent.change(screen.getByLabelText('输入问题'), {
       target: { value: '只发这一句' },
@@ -103,51 +284,20 @@ describe('App', () => {
 
     expect(await screen.findByText('只发这一句')).toBeInTheDocument()
     expect(await screen.findByRole('table')).toBeInTheDocument()
-  })
 
-  it('copies assistant markdown from raw message content', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      createStreamResponse([
-        'event: token\ndata: {"delta":"## Title\\n\\n- item"}\n\n',
-        'event: done\ndata: {"model":"anthropic/claude-opus-4.6","finish_reason":"stop"}\n\n',
-      ]),
-    )
-
-    render(<App />)
-
-    fireEvent.change(screen.getByLabelText('输入问题'), {
-      target: { value: '测试复制' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: '提交优化' }))
-
-    const copyButton = await screen.findByRole('button', { name: '复制 Markdown' })
-    fireEvent.click(copyButton)
+    fireEvent.click(await screen.findByRole('button', { name: '复制 Markdown' }))
 
     await waitFor(() => {
-      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('## Title\n\n- item')
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        '## Title\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- item',
+      )
     })
-  })
-
-  it('clears history and resets the workspace', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      createStreamResponse([
-        'event: token\ndata: {"delta":"结果"}\n\n',
-        'event: done\ndata: {"model":"anthropic/claude-opus-4.6","finish_reason":"stop"}\n\n',
-      ]),
-    )
-
-    render(<App />)
-
-    fireEvent.change(screen.getByLabelText('输入问题'), {
-      target: { value: '先生成一条' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: '提交优化' }))
-
-    expect(await screen.findByText('结果')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '清空历史' }))
 
-    expect(screen.queryByText('结果')).not.toBeInTheDocument()
-    expect(screen.getByText(/编辑器现在固定在上方/)).toBeInTheDocument()
+    expect(screen.queryByText('只发这一句')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/编辑器现在固定在上方。先从右侧选择官方模板或个人模板/),
+    ).toBeInTheDocument()
   })
 })

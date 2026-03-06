@@ -14,3 +14,8 @@ Object.defineProperty(window, 'confirm', {
   value: () => true,
   writable: true,
 })
+
+Object.defineProperty(window, 'prompt', {
+  value: () => '',
+  writable: true,
+})

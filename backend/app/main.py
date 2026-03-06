@@ -2,13 +2,21 @@ import inspect
 import json
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from openai import APIError, APIStatusError, AsyncOpenAI
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+from .workspace_store import (
+    DuplicateRecordError,
+    MissingResourceError,
+    NonEmptyCategoryError,
+    WorkspaceStore,
+)
 
 load_dotenv()
 
@@ -20,17 +28,67 @@ class Settings:
     openrouter_api_key: str | None
     app_base_url: str | None
     app_name: str
+    allowed_employee_ids: tuple[str, ...]
+    workspace_db_path: Path
 
 
 class ChatRequest(BaseModel):
     prompt: str
 
 
+class CategoryRequest(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("Category name must not be empty.")
+        return name
+
+
+class PromptRequest(BaseModel):
+    category_id: str
+    title: str
+    description: str = ""
+    content: str
+
+    @field_validator("category_id", "title", "content")
+    @classmethod
+    def validate_required_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Field must not be empty.")
+        return normalized
+
+    @field_validator("description")
+    @classmethod
+    def normalize_description(cls, value: str) -> str:
+        return value.strip()
+
+
 def get_settings() -> Settings:
+    employee_ids = tuple(
+        employee_id.strip()
+        for employee_id in os.getenv(
+            "ALLOWED_EMPLOYEE_IDS",
+            "001,002,003,004,005,006",
+        ).split(",")
+        if employee_id.strip()
+    )
+    workspace_db_path = Path(
+        os.getenv(
+            "WORKSPACE_DB_PATH",
+            str(Path(__file__).resolve().parents[1] / "data" / "workspace.sqlite3"),
+        )
+    )
     return Settings(
         openrouter_api_key=os.getenv("OPENROUTER_API_KEY"),
         app_base_url=os.getenv("APP_BASE_URL"),
         app_name=os.getenv("APP_NAME", "OpenRouter Chatbot"),
+        allowed_employee_ids=employee_ids,
+        workspace_db_path=workspace_db_path,
     )
 
 
@@ -60,6 +118,42 @@ async def get_openrouter_client(request: Request, settings: Settings) -> AsyncOp
     client = build_openrouter_client(settings)
     request.app.state.openrouter_client = client
     return client
+
+
+def get_workspace_store(request: Request, settings: Settings) -> WorkspaceStore:
+    store = getattr(request.app.state, "workspace_store", None)
+    if store is None:
+        store = WorkspaceStore(settings.workspace_db_path)
+        request.app.state.workspace_store = store
+    return store
+
+
+def validate_employee_id(employee_id: str, settings: Settings) -> None:
+    if not employee_id.isdigit() or len(employee_id) != 3:
+        raise HTTPException(status_code=403, detail="Employee ID must be a 3-digit code.")
+    if employee_id not in settings.allowed_employee_ids:
+        raise HTTPException(status_code=403, detail="Employee ID is not allowed.")
+
+
+def serialize_category(category: Any) -> dict[str, str]:
+    return {
+        "id": category.id,
+        "name": category.name,
+        "createdAt": category.created_at,
+        "updatedAt": category.updated_at,
+    }
+
+
+def serialize_prompt(prompt: Any) -> dict[str, str]:
+    return {
+        "id": prompt.id,
+        "categoryId": prompt.category_id,
+        "title": prompt.title,
+        "description": prompt.description,
+        "content": prompt.content,
+        "createdAt": prompt.created_at,
+        "updatedAt": prompt.updated_at,
+    }
 
 
 def format_sse(event: str, payload: dict[str, Any]) -> str:
@@ -132,6 +226,138 @@ def map_api_error(error: Exception) -> str:
 
 
 app = FastAPI(title="OpenRouter Chatbot API")
+
+
+@app.get("/api/workspaces/{employee_id}")
+async def get_workspace(employee_id: str, request: Request, settings: Settings = Depends(get_settings)):
+    validate_employee_id(employee_id, settings)
+    store = get_workspace_store(request, settings)
+    categories, prompts = store.get_workspace(employee_id)
+    return {
+        "employeeId": employee_id,
+        "categories": [serialize_category(category) for category in categories],
+        "prompts": [serialize_prompt(prompt) for prompt in prompts],
+    }
+
+
+@app.post("/api/workspaces/{employee_id}/categories")
+async def create_category(
+    employee_id: str,
+    body: CategoryRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+):
+    validate_employee_id(employee_id, settings)
+    store = get_workspace_store(request, settings)
+    try:
+        category = store.create_category(employee_id, body.name)
+    except DuplicateRecordError as error:
+        raise HTTPException(status_code=409, detail="Category name already exists.") from error
+
+    return serialize_category(category)
+
+
+@app.patch("/api/workspaces/{employee_id}/categories/{category_id}")
+async def update_category(
+    employee_id: str,
+    category_id: str,
+    body: CategoryRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+):
+    validate_employee_id(employee_id, settings)
+    store = get_workspace_store(request, settings)
+    try:
+        category = store.update_category(employee_id, category_id, body.name)
+    except DuplicateRecordError as error:
+        raise HTTPException(status_code=409, detail="Category name already exists.") from error
+    except MissingResourceError as error:
+        raise HTTPException(status_code=404, detail="Category not found.") from error
+
+    return serialize_category(category)
+
+
+@app.delete("/api/workspaces/{employee_id}/categories/{category_id}", status_code=204)
+async def delete_category(
+    employee_id: str,
+    category_id: str,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+):
+    validate_employee_id(employee_id, settings)
+    store = get_workspace_store(request, settings)
+    try:
+        store.delete_category(employee_id, category_id)
+    except NonEmptyCategoryError as error:
+        raise HTTPException(
+            status_code=409,
+            detail="Category still contains prompts.",
+        ) from error
+    except MissingResourceError as error:
+        raise HTTPException(status_code=404, detail="Category not found.") from error
+
+
+@app.post("/api/workspaces/{employee_id}/prompts")
+async def create_prompt(
+    employee_id: str,
+    body: PromptRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+):
+    validate_employee_id(employee_id, settings)
+    store = get_workspace_store(request, settings)
+    try:
+        prompt = store.create_prompt(
+            employee_id,
+            body.category_id,
+            body.title,
+            body.description,
+            body.content,
+        )
+    except MissingResourceError as error:
+        raise HTTPException(status_code=404, detail="Category not found.") from error
+
+    return serialize_prompt(prompt)
+
+
+@app.patch("/api/workspaces/{employee_id}/prompts/{prompt_id}")
+async def update_prompt(
+    employee_id: str,
+    prompt_id: str,
+    body: PromptRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+):
+    validate_employee_id(employee_id, settings)
+    store = get_workspace_store(request, settings)
+    try:
+        prompt = store.update_prompt(
+            employee_id,
+            prompt_id,
+            body.category_id,
+            body.title,
+            body.description,
+            body.content,
+        )
+    except MissingResourceError as error:
+        raise HTTPException(status_code=404, detail="Prompt or category not found.") from error
+
+    return serialize_prompt(prompt)
+
+
+@app.delete("/api/workspaces/{employee_id}/prompts/{prompt_id}", status_code=204)
+async def delete_prompt(
+    employee_id: str,
+    prompt_id: str,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+):
+    validate_employee_id(employee_id, settings)
+    store = get_workspace_store(request, settings)
+    try:
+        store.delete_prompt(employee_id, prompt_id)
+    except MissingResourceError as error:
+        raise HTTPException(status_code=404, detail="Prompt not found.") from error
 
 
 @app.post("/api/chat/stream")

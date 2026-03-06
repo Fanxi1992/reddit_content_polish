@@ -1,9 +1,11 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.workspace_store import WorkspaceStore
 
 
 def iter_sse_events(raw_text: str):
@@ -59,6 +61,10 @@ def make_chunk(*, content="", finish_reason=None, error=None):
     )
 
 
+def create_workspace_store(tmp_path: Path):
+    return WorkspaceStore(tmp_path / "workspace.sqlite3")
+
+
 def test_empty_prompt_returns_400():
     with TestClient(app) as client:
         response = client.post("/api/chat/stream", json={"prompt": "   "})
@@ -106,3 +112,109 @@ def test_stream_maps_top_level_error():
     assert response.status_code == 200
     events = iter_sse_events(response.text)
     assert events == [("error", {"message": "upstream failed"})]
+
+
+def test_workspace_requires_allowed_employee_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALLOWED_EMPLOYEE_IDS", "001,002")
+    app.state.workspace_store = create_workspace_store(tmp_path)
+
+    with TestClient(app) as client:
+        response = client.get("/api/workspaces/999")
+
+    app.state.workspace_store = None
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Employee ID is not allowed."
+
+
+def test_workspace_bootstrap_returns_only_current_employee_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALLOWED_EMPLOYEE_IDS", "001,002")
+    store = create_workspace_store(tmp_path)
+    app.state.workspace_store = store
+
+    category_001 = store.create_category("001", "Alpha")
+    category_002 = store.create_category("002", "Beta")
+    store.create_prompt("001", category_001.id, "Prompt A", "", "Content A")
+    store.create_prompt("002", category_002.id, "Prompt B", "", "Content B")
+
+    with TestClient(app) as client:
+        response = client.get("/api/workspaces/001")
+
+    app.state.workspace_store = None
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["employeeId"] == "001"
+    assert [category["name"] for category in payload["categories"]] == ["Alpha"]
+    assert [prompt["title"] for prompt in payload["prompts"]] == ["Prompt A"]
+
+
+def test_category_duplicate_and_non_empty_delete_are_blocked(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALLOWED_EMPLOYEE_IDS", "001")
+    store = create_workspace_store(tmp_path)
+    app.state.workspace_store = store
+
+    with TestClient(app) as client:
+        first = client.post("/api/workspaces/001/categories", json={"name": "Favorites"})
+        duplicate = client.post("/api/workspaces/001/categories", json={"name": "Favorites"})
+        category_id = first.json()["id"]
+        client.post(
+            "/api/workspaces/001/prompts",
+            json={
+                "category_id": category_id,
+                "title": "P1",
+                "description": "",
+                "content": "Body",
+            },
+        )
+        delete_response = client.delete(f"/api/workspaces/001/categories/{category_id}")
+
+    app.state.workspace_store = None
+
+    assert first.status_code == 200
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"] == "Category name already exists."
+    assert delete_response.status_code == 409
+    assert delete_response.json()["detail"] == "Category still contains prompts."
+
+
+def test_prompt_crud_persists_for_employee_workspace(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALLOWED_EMPLOYEE_IDS", "001")
+    store = create_workspace_store(tmp_path)
+    app.state.workspace_store = store
+
+    with TestClient(app) as client:
+        category = client.post("/api/workspaces/001/categories", json={"name": "Own"})
+        category_id = category.json()["id"]
+        create_response = client.post(
+            "/api/workspaces/001/prompts",
+            json={
+                "category_id": category_id,
+                "title": "Prompt A",
+                "description": "Desc",
+                "content": "Draft",
+            },
+        )
+        prompt_id = create_response.json()["id"]
+        update_response = client.patch(
+            f"/api/workspaces/001/prompts/{prompt_id}",
+            json={
+                "category_id": category_id,
+                "title": "Prompt B",
+                "description": "Updated",
+                "content": "Draft 2",
+            },
+        )
+        workspace = client.get("/api/workspaces/001")
+        delete_response = client.delete(f"/api/workspaces/001/prompts/{prompt_id}")
+        workspace_after_delete = client.get("/api/workspaces/001")
+
+    app.state.workspace_store = None
+
+    assert create_response.status_code == 200
+    assert update_response.status_code == 200
+    assert workspace.status_code == 200
+    assert workspace.json()["prompts"][0]["title"] == "Prompt B"
+    assert workspace.json()["prompts"][0]["description"] == "Updated"
+    assert delete_response.status_code == 204
+    assert workspace_after_delete.json()["prompts"] == []
