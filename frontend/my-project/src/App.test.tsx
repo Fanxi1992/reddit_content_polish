@@ -292,7 +292,14 @@ describe('App', () => {
     expect(await screen.findByText('只发这一句')).toBeInTheDocument()
     expect(await screen.findByRole('table')).toBeInTheDocument()
 
-    fireEvent.click(await screen.findByRole('button', { name: '复制 Markdown' }))
+    const copyButtons = await screen.findAllByRole('button', { name: '复制 Markdown' })
+    fireEvent.click(copyButtons[0])
+
+    await waitFor(() => {
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('只发这一句')
+    })
+
+    fireEvent.click(copyButtons[1])
 
     await waitFor(() => {
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(

@@ -24,7 +24,7 @@ export default function MessageCard({
 }: MessageCardProps) {
   const isUser = message.role === 'user'
   const isError = message.status === 'error'
-  const canCopy = !isUser && !!message.content.trim() && message.status !== 'streaming'
+  const canCopy = !!message.content.trim() && message.status !== 'streaming'
 
   return (
     <article
@@ -73,7 +73,7 @@ export default function MessageCard({
           </div>
         </div>
 
-        {!isUser ? (
+        {canCopy || isUser ? (
           <button
             type="button"
             onClick={() => onCopy(message)}
