@@ -4,7 +4,7 @@
 :root {
   color-scheme: light;
   font-family: 'IBM Plex Sans', sans-serif;
-  background-color: #eef4f3;
+  background-color: #f1ede3;
   color: #0f172a;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -154,4 +154,18 @@ textarea {
 
 .markdown-table-wrap tr:last-child td {
   border-bottom: none;
+}
+
+.chat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
+.chat-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.4);
 }

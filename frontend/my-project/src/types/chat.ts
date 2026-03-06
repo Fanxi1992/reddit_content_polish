@@ -5,3 +5,4 @@ export type ChatMessage = {
   status: 'done' | 'streaming' | 'error'
 }
 
+export type CopyStatus = 'idle' | 'success' | 'error'
