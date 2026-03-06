@@ -7,6 +7,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from openai import APIError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, field_validator
@@ -240,6 +241,13 @@ def map_api_error(error: Exception) -> str:
 
 
 app = FastAPI(title="OpenRouter Chatbot API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/api/workspaces/{employee_id}")
