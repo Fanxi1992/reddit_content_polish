@@ -40,18 +40,16 @@ export default function App() {
   const [copyState, setCopyState] = useState<CopyState>({})
   const abortControllerRef = useRef<AbortController | null>(null)
   const copyTimeoutRef = useRef<number | null>(null)
-  const listRef = useRef<HTMLDivElement | null>(null)
+  const resultBottomRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    const container = listRef.current
-    if (!container) {
+    if (!messages.length) {
       return
     }
-    if (typeof container.scrollTo === 'function') {
-      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' })
-      return
-    }
-    container.scrollTop = container.scrollHeight
+    resultBottomRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'end',
+    })
   }, [messages])
 
   useEffect(() => {
@@ -238,7 +236,7 @@ export default function App() {
 
         <main className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.7fr)_390px]">
           <section className="space-y-4">
-            <div className="rounded-[28px] border border-stone-200 bg-white shadow-[0_10px_30px_rgba(15,23,42,0.04)] lg:sticky lg:top-4">
+            <div className="rounded-[28px] border border-stone-200 bg-white shadow-[0_10px_30px_rgba(15,23,42,0.04)]">
               <div className="border-b border-stone-200 px-5 py-4 sm:px-6">
                 <p className="text-xs font-semibold uppercase tracking-[0.26em] text-amber-700">
                   Prompt Editor
@@ -265,9 +263,9 @@ export default function App() {
                   id="chat-prompt"
                   value={prompt}
                   onChange={(event) => setPrompt(event.target.value)}
-                  rows={16}
+                  rows={12}
                   placeholder="先从右侧插入模板，或直接在这里粘贴需要优化的 Reddit 文案。"
-                  className="min-h-[24rem] w-full resize-y rounded-[22px] border border-stone-200 bg-stone-50 px-5 py-4 text-[15px] leading-7 text-slate-900 outline-none placeholder:text-slate-400 focus:border-amber-300 focus:bg-white"
+                  className="min-h-[18rem] w-full resize-y rounded-[22px] border border-stone-200 bg-stone-50 px-5 py-4 text-[15px] leading-7 text-slate-900 outline-none placeholder:text-slate-400 focus:border-amber-300 focus:bg-white"
                 />
 
                 <div className="flex flex-col gap-3 border-t border-stone-200 pt-3 sm:flex-row sm:items-center sm:justify-between">
@@ -313,8 +311,7 @@ export default function App() {
               </div>
 
               <div
-                ref={listRef}
-                className="chat-scroll max-h-[28rem] min-h-[16rem] space-y-5 overflow-y-auto px-4 py-4 sm:px-6 lg:max-h-[calc(100vh-35rem)]"
+                className="space-y-5 px-4 py-4 sm:px-6"
               >
                 {messages.length === 0 ? (
                   <div className="rounded-[22px] border border-dashed border-stone-300 bg-stone-50 px-5 py-6 text-sm leading-7 text-slate-600">
@@ -330,6 +327,7 @@ export default function App() {
                     />
                   ))
                 )}
+                <div ref={resultBottomRef} />
               </div>
             </section>
           </section>

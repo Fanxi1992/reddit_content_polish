@@ -5,6 +5,11 @@ Object.defineProperty(window.HTMLElement.prototype, 'scrollTo', {
   writable: true,
 })
 
+Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', {
+  value() {},
+  writable: true,
+})
+
 Object.defineProperty(window, 'confirm', {
   value: () => true,
   writable: true,
